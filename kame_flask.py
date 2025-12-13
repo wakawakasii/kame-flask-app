@@ -1,8 +1,31 @@
-from flask import Flask, render_template_string, request, url_for, session
+from flask import Flask, render_template_string, request, url_for, session, abort
 import random, os
+import hmac
+import hashlib
+import base64
+
+# LINE Bot SDK v3
+from linebot.v3 import WebhookHandler
+from linebot.v3.messaging import (
+    Configuration,
+    ApiClient,
+    MessagingApi,
+    ReplyMessageRequest,
+    TextMessage
+)
+from linebot.v3.webhooks import MessageEvent, TextMessageContent
+from linebot.v3.exceptions import InvalidSignatureError
 
 app = Flask(__name__)
-app.secret_key = "kame_secret_key"
+app.secret_key = os.environ.get("SECRET_KEY", "kame_secret_key")
+
+# LINE Bot設定（環境変数から取得）
+LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "")
+LINE_CHANNEL_SECRET = os.environ.get("LINE_CHANNEL_SECRET", "")
+
+# LINE API設定
+configuration = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
+handler = WebhookHandler(LINE_CHANNEL_SECRET) if LINE_CHANNEL_SECRET else None
 
 @app.route("/", methods=["GET", "POST"])
 def index():
@@ -159,6 +182,85 @@ def index():
     <div class="taco-msg">🌮 {{taco_msg}} 🌮</div>
     </body></html>
     """, display_prob=display_prob, comparison_text=comparison_text, inputs=inputs, age_opts=age_opts, rank_opts=rank_opts, kame_img=kame_img, ae_defs=ae_defs, taco_msg=taco_msg)
+
+
+# ===========================================
+# LINE Bot Webhook エンドポイント
+# ===========================================
+
+# 亀ちゃんの返信メッセージリスト
+KAME_REPLIES = [
+    "やあ！亀ちゃんやで🐢 何か用かな？",
+    "亀ちゃんに恋してるんか？ええで、受け止めたるわ💘",
+    "タコスは好きか？俺は大好きやで🌮",
+    "サルサソースのように熱い恋をしようや🔥",
+    "亀ちゃんの魅力は無限大やで✨",
+    "今日も亀ちゃんは元気いっぱいや！",
+    "俺に恋するのは自由やけど、覚悟しときや😉",
+    "トルティーヤみたいに優しく包んだるで🌯",
+    "亀ちゃんとの運命、信じてみるか？🐢💫",
+    "恋愛相談？任せとき！亀ちゃんがアドバイスしたるわ"
+]
+
+# キーワードに基づく返信辞書
+KEYWORD_REPLIES = {
+    "こんにちは": "やあ！こんにちは🐢 亀ちゃんやで！今日もええ日やな✨",
+    "ありがとう": "どういたしまして！亀ちゃん、嬉しいわ💘",
+    "おはよう": "おはよう！今日も亀ちゃんと一緒に頑張ろうや🌅",
+    "おやすみ": "おやすみ～🌙 亀ちゃんの夢見てな💤",
+    "好き": "え？俺のこと好きなん？…照れるわ😳💘",
+    "タコス": "タコス最高やで🌮 サルサソースマシマシで頼むわ！",
+    "運命": "運命の相手？それは亀ちゃんに決まっとるやろ🐢✨",
+    "占い": "亀ちゃんの占い結果：今日は恋愛運最高や！💫",
+    "ヘルプ": "亀ちゃんBOTの使い方:\n・話しかけると亀ちゃんが返信するで\n・「運命」と送ると特別なメッセージが届くかも？\n・Webサイトで相性診断もできるで🐢",
+    "help": "亀ちゃんBOTの使い方:\n・話しかけると亀ちゃんが返信するで\n・「運命」と送ると特別なメッセージが届くかも？\n・Webサイトで相性診断もできるで🐢"
+}
+
+
+def get_reply_message(user_message: str) -> str:
+    """ユーザーのメッセージに基づいて返信を生成"""
+    # キーワードマッチング
+    for keyword, reply in KEYWORD_REPLIES.items():
+        if keyword in user_message:
+            return reply
+    # キーワードに一致しない場合はランダムな返信
+    return random.choice(KAME_REPLIES)
+
+
+@app.route("/callback", methods=["POST"])
+def callback():
+    """LINE Webhook エンドポイント"""
+    if not handler:
+        return "LINE Bot not configured", 500
+
+    # 署名検証
+    signature = request.headers.get("X-Line-Signature", "")
+    body = request.get_data(as_text=True)
+
+    try:
+        handler.handle(body, signature)
+    except InvalidSignatureError:
+        abort(400)
+
+    return "OK"
+
+
+if handler:
+    @handler.add(MessageEvent, message=TextMessageContent)
+    def handle_message(event):
+        """テキストメッセージを受信した時の処理"""
+        user_message = event.message.text
+        reply_text = get_reply_message(user_message)
+
+        with ApiClient(configuration) as api_client:
+            line_bot_api = MessagingApi(api_client)
+            line_bot_api.reply_message(
+                ReplyMessageRequest(
+                    reply_token=event.reply_token,
+                    messages=[TextMessage(text=reply_text)]
+                )
+            )
+
 
 if __name__ == "__main__":
     app.run(debug=True)
